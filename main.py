@@ -16,6 +16,12 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from thefuzz import process, fuzz
 from scripts.config import BASE_DIR, DATA_DIR
+from scripts.license_core import (  # 授权门禁 (离线激活, docs/license-design.md)
+    activate as license_activate,
+    check_license as license_check,
+    expiry_date_text as license_expiry_date_text,
+    LicenseStatus as LicenseStatusInfo,
+)
 from scripts.lcu_connector import LCUConnector
 from rapidocr_onnxruntime import RapidOCR
 
@@ -1406,6 +1412,8 @@ class InputController(threading.Thread):
 
     def run(self):
         while True:
+            if not console_license_gate():
+                return
             self.select_hero_phase()
             self.listening_phase()
 
@@ -1546,9 +1554,19 @@ class InputController(threading.Thread):
         selection_watch = False
         selection_baseline_ready = False
         last_watch_poll = 0.0
+        license_last_check = time.time()
 
         while True:
             now = time.time()
+
+            # 授权分钟级复查: 会话中途跨过到期日立即停止 (docs/license-design.md)
+            if now - license_last_check >= 60:
+                license_last_check = now
+                lic_status = _console_license_status()
+                if not lic_status.ok:
+                    self.queue.put({"cmd": "CLEAR"})
+                    print(f"\n⛔ {lic_status.message}\n识别已停止。")
+                    return
 
             if keyboard.is_pressed('f6') and now - self._last_f6 > 1.0:
                 self._last_f6 = now
@@ -1634,6 +1652,40 @@ class InputController(threading.Thread):
 
 # ================= 5. 主入口 =================
 
+def _console_license_status():
+    """控制台授权检查兜底: 检查自身异常也按锁定处理。"""
+    try:
+        return license_check()
+    except Exception:
+        return LicenseStatusInfo(False, "bad_code", "授权状态检查失败", None, None)
+
+
+def console_license_gate():
+    """控制台授权门禁: 未授权时阻塞录入激活码, 成功返回 True。"""
+    status = _console_license_status()
+    while not status.ok:
+        print("\n" + "=" * 44)
+        print(f"⛔ {status.message}")
+        raw = input("请输入激活码 (直接回车退出): ").strip()
+        if not raw:
+            return False
+        result = license_activate(raw)
+        if result.shorten_confirm:
+            current_text = (license_expiry_date_text(status.expiry_epoch)
+                            if status.expiry_epoch else "未知")
+            confirm = input(
+                f"新码到期日({license_expiry_date_text(result.expiry_epoch)})"
+                f"早于当前授权({current_text})，确认覆盖? (y/n): ").strip().lower()
+            if confirm == "y":
+                result = license_activate(raw, allow_shorten=True)
+        if result.ok:
+            print(f"✅ {result.message}")
+            status = _console_license_status()
+        else:
+            print(f"❌ {result.message}")
+    return True
+
+
 def main():
     import io
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', line_buffering=True)
@@ -1644,6 +1696,10 @@ def main():
     os.system('title ARAM 海克斯助手')
     os.system('chcp 65001 >nul')
     print(f"Working Directory: {BASE_DIR}")
+
+    # 0. 授权门禁: 未激活/过期/时间异常时不初始化任何引擎 (docs/license-design.md)
+    if not console_license_gate():
+        return
 
     # 1. 初始化核心数据与逻辑
     dm = DataManager()

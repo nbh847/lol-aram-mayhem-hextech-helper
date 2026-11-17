@@ -21,6 +21,8 @@ from scripts.config import get_base_dir, BASE_DIR, get_full_update_status
 os.chdir(BASE_DIR)
 sys.path.insert(0, BASE_DIR)
 
+from scripts import license_core  # 授权门禁 (离线激活, docs/license-design.md)
+
 # ============ 延迟导入 (需要 path 已设置) ============
 
 import keyboard
@@ -859,6 +861,161 @@ class UpdateDialog:
         messagebox.showinfo("更新方式说明", help_text, parent=self.dlg)
 
 
+# ================= 授权门禁 (docs/license-design.md) =================
+
+def _check_license_fail_closed():
+    """授权检查兜底: check_license 自身异常也按锁定处理。"""
+    try:
+        return license_core.check_license()
+    except Exception:
+        traceback.print_exc()
+        return license_core.LicenseStatus(False, "bad_code", "授权状态检查失败", None, None)
+
+
+class _LicensePanel(tk.Frame):
+    """激活码输入面板。锁定启动的全屏窗口与运行中的续期对话框共用。"""
+
+    def __init__(self, master, status, on_success, on_quit=None):
+        super().__init__(master, bg=Theme.BG, padx=28, pady=22)
+        self.on_success = on_success
+        self.on_quit = on_quit
+        self.current_expiry = status.expiry_epoch
+        self._busy = False
+
+        tk.Label(self, text="ARAM 海克斯助手", font=("Microsoft YaHei", 16, "bold"),
+                 fg=Theme.TEXT, bg=Theme.BG).pack()
+        tk.Label(self, text="软 件 激 活", font=("Microsoft YaHei", 10),
+                 fg=Theme.TEXT_DIM, bg=Theme.BG).pack(pady=(2, 12))
+
+        self.status_label = tk.Label(self, text="", wraplength=380, justify="center",
+                                     font=("Microsoft YaHei", 10),
+                                     fg=Theme.ERROR, bg=Theme.BG)
+        self._set_status(status.message, Theme.ERROR)
+        self.status_label.pack(fill=tk.X, pady=(0, 10))
+
+        self.code_text = tk.Text(self, height=4, width=44, wrap=tk.CHAR,
+                                 font=("Consolas", 10), relief=tk.FLAT,
+                                 bg=Theme.BG_INPUT, fg=Theme.TEXT,
+                                 insertbackground=Theme.TEXT,
+                                 highlightbackground=Theme.BORDER, highlightthickness=1)
+        self.code_text.pack()
+
+        btns = tk.Frame(self, bg=Theme.BG)
+        btns.pack(pady=(14, 0))
+        self.activate_btn = tk.Button(btns, text="激  活", font=("Microsoft YaHei", 10, "bold"),
+                                      command=self._on_activate, cursor="hand2",
+                                      bg=Theme.ACCENT, fg="white", relief=tk.FLAT,
+                                      padx=26, pady=6,
+                                      activebackground=Theme.ACCENT_HVR, activeforeground="white")
+        self.activate_btn.pack(side=tk.LEFT, padx=(0, 12))
+        if on_quit is not None:
+            quit_btn = tk.Button(btns, text="退出程序", font=("Microsoft YaHei", 10),
+                                 command=on_quit, cursor="hand2",
+                                 bg=Theme.BG_CARD, fg=Theme.TEXT_DIM, relief=tk.FLAT,
+                                 padx=18, pady=6,
+                                 activebackground=Theme.BORDER, activeforeground=Theme.TEXT)
+            quit_btn.pack(side=tk.LEFT)
+
+        tk.Label(self, text="激活码由开发者提供, 整段复制粘贴后点击「激活」",
+                 font=("Microsoft YaHei", 8), fg=Theme.TEXT_DIM, bg=Theme.BG).pack(pady=(14, 0))
+
+    def _set_status(self, text, color=Theme.ERROR):
+        self.status_label.config(text=text, fg=color)
+
+    def _on_activate(self):
+        if self._busy:
+            return
+        raw = self.code_text.get("1.0", "end")
+        if not raw.strip():
+            self._set_status("请先粘贴激活码", Theme.WARNING)
+            return
+        self._busy = True
+        try:
+            result = license_core.activate(raw)
+            if result.shorten_confirm:
+                new_date = license_core.expiry_date_text(result.expiry_epoch)
+                current_date = (license_core.expiry_date_text(self.current_expiry)
+                                if self.current_expiry else "未知")
+                if messagebox.askyesno(
+                        "确认覆盖",
+                        f"新码到期日({new_date})早于当前授权({current_date})。\n"
+                        f"确认用新码覆盖现有授权吗?",
+                        parent=self):
+                    result = license_core.activate(raw, allow_shorten=True)
+                else:
+                    self._set_status("已取消, 未消耗该激活码", Theme.TEXT_DIM)
+                    return
+            if result.ok:
+                self._set_status(f"✅ {result.message}", Theme.SUCCESS)
+                self.activate_btn.config(state=tk.DISABLED)
+                self.after(700, lambda: self.on_success(result))
+            else:
+                self._set_status(result.message, Theme.ERROR)
+        finally:
+            self._busy = False
+
+
+def run_license_gate(status):
+    """锁定启动: 阻塞显示激活窗口。返回 True=激活成功, False=用户退出。"""
+    root = tk.Tk()
+    root.title("ARAM 海克斯助手 - 激活")
+    root.configure(bg=Theme.BG)
+    root.resizable(False, False)
+    icon_path = os.path.join(BASE_DIR, 'assets', 'icon.ico')
+    if os.path.exists(icon_path):
+        try:
+            root.iconbitmap(icon_path)
+        except tk.TclError:
+            pass
+    activated = {"done": False}
+    panel = _LicensePanel(root, status,
+                          on_success=lambda _r: (activated.__setitem__("done", True), root.destroy()),
+                          on_quit=root.destroy)
+    panel.pack(fill=tk.BOTH, expand=True)
+    root.update_idletasks()
+    width, height = root.winfo_reqwidth(), root.winfo_reqheight()
+    x = max((root.winfo_screenwidth() - width) // 2, 0)
+    y = max((root.winfo_screenheight() - height) // 2, 0)
+    root.geometry(f"{width}x{height}+{x}+{y}")
+    root.mainloop()
+    return activated["done"]
+
+
+class LicenseDialog(tk.Toplevel):
+    """运行中授权失效 / 续期: 覆盖在主窗口上的激活对话框。"""
+
+    def __init__(self, app, status, on_activated=None):
+        super().__init__(app.root)
+        self.app = app
+        self.on_activated = on_activated
+        self.title("授权状态 - 输入激活码")
+        self.configure(bg=Theme.BG)
+        self.resizable(False, False)
+        self.transient(app.root)
+        panel = _LicensePanel(self, status, on_success=self._finish)
+        panel.pack(fill=tk.BOTH, expand=True)
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.update_idletasks()
+        px, py = app.root.winfo_rootx(), app.root.winfo_rooty()
+        pw, ph = app.root.winfo_width(), app.root.winfo_height()
+        width, height = self.winfo_reqwidth(), self.winfo_reqheight()
+        self.geometry(f"{width}x{height}+{px + (pw - width) // 2}+{py + (ph - height) // 3}")
+        self.grab_set()
+        self.lift()
+
+    def _finish(self, _result):
+        self._close()
+        if self.on_activated:
+            self.on_activated()
+
+    def _close(self):
+        try:
+            self.grab_release()
+        except tk.TclError:
+            pass
+        self.destroy()
+
+
 # ================= 主 GUI 应用 =================
 
 class LauncherApp:
@@ -938,6 +1095,12 @@ class LauncherApp:
 
         # 构建 UI
         self._build_ui()
+
+        # ---- 授权门禁状态 (docs/license-design.md) ----
+        self._license_locked = False
+        self._license_dialog = None
+        self._update_license_label()
+        self.root.after(60000, self._license_tick)
 
         # 启动队列轮询
         self.root.after(100, self._poll_queues)
@@ -1107,6 +1270,18 @@ class LauncherApp:
                                      command=self._show_update_dialog)
         self.update_btn.pack(fill=tk.X, pady=(0, 8))
 
+        # ---- 授权状态 (docs/license-design.md) ----
+        license_frame = tk.Frame(btn_frame, bg=self.BG)
+        license_frame.pack(fill=tk.X, pady=(0, 8))
+        self.license_label = tk.Label(license_frame, text="", anchor="w",
+                                      font=("Microsoft YaHei", 9),
+                                      fg=self.TEXT_DIM, bg=self.BG)
+        self.license_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.renew_btn = ttk.Button(license_frame, text="续期",
+                                    style='Link.TButton',
+                                    command=self._open_license_dialog)
+        self.renew_btn.pack(side=tk.RIGHT)
+
         # 托盘按钮
         self.tray_btn = ttk.Button(btn_frame, text="最小化到系统托盘",
                                     style='Link.TButton', command=self._minimize_to_tray)
@@ -1159,12 +1334,87 @@ class LauncherApp:
         threading.Thread(target=_load, daemon=True).start()
 
     # ==========================================
+    # 授权复查 (docs/license-design.md)
+    # ==========================================
+
+    def _update_license_label(self, status=None):
+        """主窗口授权状态行: 有效期 + 剩余天数, 临近到期橙色提醒。"""
+        if status is None:
+            status = _check_license_fail_closed()
+        if status.ok:
+            remaining_days = max((status.expiry_epoch - int(time.time()) + 86399) // 86400, 0)
+            color = self.WARNING if remaining_days <= 7 else self.TEXT_DIM
+            self.license_label.config(text=f"🔑 {status.message}", fg=color)
+        else:
+            self.license_label.config(text=f"🔑 {status.message}", fg=self.ERROR)
+
+    def _license_tick(self):
+        """分钟级授权复查: 有效则刷新展示, 失效则锁定功能并弹激活对话框。"""
+        try:
+            status = _check_license_fail_closed()
+            if status.ok:
+                if self._license_locked:
+                    self._license_locked = False
+                    self._unlock_license_ui()
+                self._update_license_label(status)
+            elif not self._license_locked:
+                self._enter_license_lock(status)
+        except Exception:
+            traceback.print_exc()
+        finally:
+            self.root.after(60000, self._license_tick)
+
+    def _enter_license_lock(self, status):
+        """会话中途失效: 停引擎、禁功能、弹激活对话框。"""
+        self._license_locked = True
+        self._log(f"⚠ 授权状态异常: {status.message}")
+        if self.engine_running or self.engine_starting:
+            try:
+                self._stop_engine()
+            except Exception:
+                traceback.print_exc()
+        self._set_license_controls(False)
+        self.license_label.config(text=f"🔑 {status.message}", fg=self.ERROR)
+        self._license_dialog = LicenseDialog(self, status, on_activated=self._unlock_license_ui)
+
+    def _unlock_license_ui(self):
+        self._license_locked = False
+        self._set_license_controls(True)
+        self._update_license_label()
+        self._log("✅ 授权已恢复")
+
+    def _set_license_controls(self, enabled):
+        state = tk.NORMAL if enabled else tk.DISABLED
+        self.update_btn.config(state=state)
+        self.manual_btn.config(state=state)
+        self.hero_entry.config(state=state)
+        if enabled:
+            self._set_start_button_state()
+        else:
+            self.start_btn.config(state=state)
+
+    def _open_license_dialog(self):
+        """续期 / 失效后手动重新打开激活对话框。"""
+        if self._license_dialog is not None and self._license_dialog.winfo_exists():
+            self._license_dialog.lift()
+            return
+        status = _check_license_fail_closed()
+        if status.ok and not self._license_locked:
+            self._update_license_label(status)
+            return
+        self._license_dialog = LicenseDialog(self, status, on_activated=self._unlock_license_ui)
+
+    # ==========================================
     # 引擎控制
     # ==========================================
 
     def _start_engine(self):
         """启动识别引擎"""
         if self.engine_running or self.engine_starting:
+            return
+        lic_status = _check_license_fail_closed()
+        if not lic_status.ok:
+            messagebox.showwarning("授权已失效", lic_status.message, parent=self.root)
             return
         if self.update_stop_event is not None:
             messagebox.showinfo(
@@ -1298,6 +1548,10 @@ class LauncherApp:
 
     def _show_update_dialog(self):
         """显示更新选项对话框"""
+        lic_status = _check_license_fail_closed()
+        if not lic_status.ok:
+            messagebox.showwarning("授权已失效", lic_status.message, parent=self.root)
+            return
         if self.engine_running or self.engine_starting:
             phase = "正在启动" if self.engine_starting else "正在运行"
             messagebox.showinfo(
@@ -1731,6 +1985,13 @@ def main():
                 "助手已经在运行，请检查主窗口或系统托盘。",
             )
             return
+
+        # 授权门禁: 未激活/过期/时间异常/组件缺失 → 只显示激活窗口 (docs/license-design.md)
+        gate_status = _check_license_fail_closed()
+        while not gate_status.ok:
+            if not run_license_gate(gate_status):
+                return
+            gate_status = _check_license_fail_closed()
 
         app = LauncherApp()
         app.run()

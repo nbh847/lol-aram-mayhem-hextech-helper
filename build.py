@@ -92,7 +92,7 @@ def build():
         "docutils", "sphinx", "pygments",
         "zmq", "tornado",
         "lib2to3", "blib2to3",
-        "nacl", "cloudpickle",
+        "cloudpickle",
         "onnxruntime.transformers",      # 这个子包依赖 torch
     ]
 
@@ -146,6 +146,9 @@ def build():
         "--hidden-import", "scripts.hero_scraper",
         "--hidden-import", "scripts.updater",
         "--hidden-import", "scripts.utils",
+        "--hidden-import", "scripts.license_core",
+        "--hidden-import", "nacl",
+        "--hidden-import", "nacl.signing",
 
         ENTRY_POINT,
     ]

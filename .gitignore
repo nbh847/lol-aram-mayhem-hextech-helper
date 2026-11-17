@@ -221,3 +221,8 @@ release/
 
 # ZCode 工具内部目录
 .zcode/
+
+# 授权私钥/公钥与签发台账 (永不入库, 见 docs/license-design.md)
+license-keygen/private.key
+license-keygen/public.key
+license-keygen/issued.jsonl

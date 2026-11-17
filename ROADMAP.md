@@ -1,6 +1,6 @@
 # 项目路线图
 
-更新时间：2026-10-30
+更新时间：2026-11-17
 
 ## 当前阶段
 
@@ -10,6 +10,7 @@
 
 ## 已完成
 
+- 已实现离线激活与时长授权系统（设计文档 `docs/license-design.md`，Ed25519 非对称 + 本机时间判定 + 单次使用）。密钥体系：`license-keygen/keygen.py`（签发 CLI，含 `--genkey`/`--until`/`--verify`/台账 `issued.jsonl`，serial 取签发时刻秒数天然唯一）进 git；`private.key`/`public.key`/台账被 .gitignore 排除永不入库；公钥常量内嵌 `scripts/license_core.py`。助手端：启动门禁（未激活/码无效/过期/回拨四态只显示激活窗口，主窗口/数据加载/OCR 引擎/热键/托盘/数据更新全部不创建）、激活窗口（粘贴录入、缩短授权需确认、拒绝路径不消耗）、主窗口授权状态行（剩余天数、7 天内橙色提醒、续期按钮）、分钟级运行中复查（跨期停引擎、清遮罩、弹激活窗、输新码即时恢复）、控制台入口同步门禁。防回拨：`max_seen` 高水位双写 config+注册表（节流 1 小时）、24 小时容差、单次使用封锁旧码自救。核心 `scripts/license_core.py` 组件级测试 41 项全过（往返/篡改矩阵/单次使用/续期/缩短确认/过期码不消耗/回拨恢复/到期边界 23:59-00:00/fail-closed 矩阵/并集绊线）；GUI 门禁四态真实窗口冒烟（未激活→仅激活窗口、有效→仅主窗口、过期→仅激活窗口、回拨→仅激活窗口）与运行中失效（分钟级复查弹出激活对话框）全部通过；AST 解析通过；PYZ 字节码核验 `_ocr_line_text` 之外的授权符号（`check_license`/`activate`/`run_license_gate`/`_license_tick`/`console_license_gate`）与公钥常量已编入。注意：`build.py` EXCLUDES 原本误含 `nacl`，已移除并补 `scripts.license_core`/`nacl`/`nacl.signing` 隐式导入，否则打包版授权组件缺失全局锁定。打包 `dist/build_1794908122/ARAMHelper`（259.0 MB），包内 `nacl/`+`_sodium.pyd`、EXE/数据/模板/Tk 运行时齐全，包内数据与仓库一致；待真实游戏回归 F6 链路与用户实际激活流程验证。
 - 已补齐项目规则入口：`AGENTS.md`、`CLAUDE.md`。
 - 已建立本路线图，作为项目进度记录源。
 - 已完成源码结构检查：10 个 Python 文件通过 AST 语法解析。
@@ -95,6 +96,7 @@
 
 1. 在真实 Windows 环境完成 GUI、F6/F7/F8、OCR、LCU 英雄识别和悬浮遮罩冒烟验证。
 2. 真实游戏验证 OCR 提速版 `build_1792812651`：F6 推荐出结果的总耗时、动画场景下 rec-only 整行识别的稳定性，以及 GUI 日志面板是否出现新的「OCR 失败」诊断行。
+2. 真实游戏验证授权系统 `build_1794908122`：F6/F7/F8 与数据更新在已激活状态下功能不受影响；用户实际走一遍 keygen 签发 → EXE 激活 → 续期 流程。
 2. 在独立的干净 Windows 环境（非当前开发机）启动并验证一次。
 3. 为数据加载、英雄搜索、排序推荐和更新合并逻辑补充最小自动化测试。
 4. 待设计确认后，实现 `hero_items.json` 的 OP.GG 装备采集、区域内稳定去重、数据更新与发布校验；GUI 展示不在当前设计范围内。
@@ -105,6 +107,8 @@
 - 暂无已证实的依赖安装阻塞；真实 GUI/OCR/LCU 验证仍需要 Windows 图形环境和英雄联盟客户端。
 
 ## 最近验证
+
+- 2026-11-17：授权系统四态 GUI 冒烟。核心测试 41 项全过（编解码往返、篡改矩阵、单次使用、续期、缩短授权确认、过期码不消耗、回拨恢复、到期边界当天 23:59/次日 00:00、fail-closed 矩阵、config∪注册表并集）。打包 `dist/build_1794908122/ARAMHelper`（259.0 MB）：包内 `nacl/`+`_sodium.pyd` 存在（EXCLUDES 误含 `nacl` 已移除）、PYZ 含 `scripts.license_core`/`console_license_gate` 与公钥常量、入口 CArchive 含 `run_license_gate`/`_license_tick`/`LicenseDialog`、数据哈希与仓库一致。四态真实窗口冒烟（开发入口 wrapper 模拟已提权环境，HWND 差分窗口断言）：未激活/过期/回拨 → 仅激活窗口、有效 → 仅主窗口，全过；运行中失效：主窗口出现后写入注册表高水位，分钟级复查在 75 秒内弹出「授权状态 - 输入激活码」对话框。现场恢复核验：config.json 与 HEAD 零差异、注册表键已删、AST 解析通过。注意：开发机桌面曾出现两个失效残留实例（含一个提权实例持有互斥锁，非本系统缺陷，是冒烟调试副产物），已清理/待用户手点退出；EXE 提权四态自动冒烟因 UAC 被取消未执行，打包版与开发入口共享同一 `main()` 门禁代码路径，EXE 端已做 nacl/PYZ/数据静态核验，真实 EXE 交互验证留给用户。未做真实游戏验证。
 
 - 2026-10-31（夜）：实现蒙版残留第三轮修复（外框补采退避 + 标题条亮度并行通道）。几何校准：`STRIP_REGIONS` 在参考截图上三卡条带亮度 30.1/37.3/30.1（暗面板，极差 <15）。单元测试 25 项全部通过：亮度通道跳升两轮确认/交替闪烁不误判/单卡变亮不确认、今晚 20:57 暗色轮次全流程复现（外框基准不建立 → prime 仍成功 → 关闭后亮度通道两轮确认）、清理重置、单条带不武装；GUI 控制流：外框基准未建立时检测照常运行、补采 2 秒退避（2 秒内不重复、超时重试、成功后停止）、亮度确认触发 CLEAR、prime 成功后不再补采。四套回归（基准过滤 12、蒙版修复 15、英雄跟随 17、轮询退避 14）全部通过；AST 解析通过（4585 个文件）。打包 `dist/build_1793456241/ARAMHelper`（258.5 MB），EXE/数据/模板/Tk 运行时齐全，PYZ 字节码含 `capture_strip_luminances`/`_store_strip_baselines`/`_check_strip_revealed`/`_check_frames_absent` 与 `STRIP_REGIONS`/`SELECTION_STRIP_DELTA`，入口字节码确认 `_check_overlay_closed` 含 2 秒补采退避。未做真实游戏验证。
 
